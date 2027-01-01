@@ -77,7 +77,7 @@ class Settings(BaseModel):
     chunk_max_sec: float = 260.0
     chunk_min_sec: float = 120.0
     min_silence_ms: int = 300
-    chunk_overlap_pad_sec: float = 1.0
+    chunk_overlap_pad_sec: float = 0.0
     min_global_similarity: float = 0.50
     low_chunk_similarity_warn: float = 0.70
 
@@ -159,7 +159,7 @@ def load_settings(config_path: str | Path | None = None) -> Settings:
         chunk_min_sec=float(chunking.get("min_sec", 120.0)),
         chunk_max_sec=float(chunking.get("max_sec", 260.0)),
         min_silence_ms=int(chunking.get("min_silence_ms", 300)),
-        chunk_overlap_pad_sec=float(chunking.get("overlap_pad_sec", 1.0)),
+        chunk_overlap_pad_sec=float(chunking.get("overlap_pad_sec", 0.0)),
         min_global_similarity=float(chunking.get("min_global_similarity", 0.50)),
         low_chunk_similarity_warn=float(chunking.get("low_chunk_similarity_warn", 0.70)),
         max_chars_per_line=float(subtitle.get("max_chars_per_line", 20.0)),

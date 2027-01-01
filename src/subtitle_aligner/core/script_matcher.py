@@ -114,6 +114,223 @@ def _map_asr_pos_to_script_pos(
     return max(0, min(script_len, int(round(est))))
 
 
+def _find_chunk_head_cut(
+    script_norm: str,
+    next_asr_head: str,
+    est_pos: int,
+    min_pos: int,
+    max_pos: int,
+    window_before: int = 120,
+    window_after: int = 360,
+) -> int:
+    """仅用 chunk[k] 的开头文字（next_asr_head）在原稿窗口内精确定位切点。
+
+    设计原因：自回归 ASR 处理长切片时偶发尾部截断（max_new_tokens），
+    而每块开头的第 1 个字始终与 chunk.start_sec 严格对齐。
+    """
+    if not next_asr_head:
+        return max(min_pos, min(max_pos, est_pos))
+
+    probe = next_asr_head[:60]
+    win_start = max(min_pos, est_pos - window_before)
+    win_end = min(max_pos, est_pos + window_after)
+    window = script_norm[win_start:win_end]
+    if not window:
+        return max(min_pos, min(max_pos, est_pos))
+
+    # 1. 最快路径：前 10 字或前 8 字精确命中（若有多次出现，取距 est_pos 最近处）
+    for prefix_len in (12, 10, 8):
+        if len(probe) >= prefix_len:
+            sub = probe[:prefix_len]
+            hits: list[int] = []
+            start_i = 0
+            while True:
+                found = window.find(sub, start_i)
+                if found == -1:
+                    break
+                hits.append(win_start + found)
+                start_i = found + 1
+            if hits:
+                return min(hits, key=lambda p: abs(p - est_pos))
+
+    # 2. 容错路径：允许开头有少量同音字/数字写法差异，用最长/首个可靠匹配块回推起点
+    matcher = SequenceMatcher(None, window, probe, autojunk=False)
+    reliable = [b for b in matcher.get_matching_blocks() if b.size >= 4 and b.b <= 25]
+    if reliable:
+        # 选取靠前且长度足够可靠的块，按 b.b 回推 chunk 真实首字位置
+        best = min(reliable, key=lambda b: (b.b > 10, b.b, -b.size))
+        return max(min_pos, min(max_pos, win_start + best.a - best.b))
+
+    return max(min_pos, min(max_pos, est_pos))
+
+
+def match_head_anchors_to_chunks(
+    tmap: NormalizedTextMap,
+    chunk_head_asr_texts: list[str],
+    chunk_durations: list[float],
+    *,
+    language: str = "Chinese",
+    min_global_similarity: float = 0.50,
+    low_chunk_similarity_warn: float = 0.70,
+) -> MatchReport:
+    """用每块开头短片段（如前 20 秒）的 ASR 文本单调定位原稿切点。
+
+    相比对整块 3.5 分钟跑粗识别：
+    1. 彻底规避长切片尾部 max_new_tokens 截断造成的切点左偏；
+    2. 推理耗时与显存占用大幅下降（9 块仅需扫描 ~160s 音频）。
+    """
+    n_chunks = len(chunk_head_asr_texts)
+    n_tokens = len(tmap.tokens)
+    if n_chunks == 0:
+        raise ScriptAudioMismatchError("无可用音频块用于原稿锚定。")
+
+    total_dur = max(0.1, sum(chunk_durations))
+    token_norm_starts: list[int] = []
+    script_norm_parts: list[str] = []
+    sc_cursor = 0
+    for dt in tmap.tokens:
+        part = normalize_for_matching(dt.spoken, language=language)
+        token_norm_starts.append(sc_cursor)
+        script_norm_parts.append(part)
+        sc_cursor += len(part)
+    script_norm = "".join(script_norm_parts)
+    script_len = len(script_norm)
+
+    head_norms = [normalize_for_matching(txt, language=language) for txt in chunk_head_asr_texts]
+    warnings: list[AlignmentWarning] = []
+    sims: list[float] = []
+
+    # 校验第 0 块开头是否与原稿匹配（Fail-Fast）
+    if head_norms[0]:
+        win0 = script_norm[: min(script_len, max(len(head_norms[0]) * 2, 160))]
+        sim0 = _best_head_similarity(win0, head_norms[0][:60])
+        sims.append(sim0)
+        if sim0 < low_chunk_similarity_warn:
+            warnings.append(
+                AlignmentWarning(
+                    chunk_index=0,
+                    start_sec=0.0,
+                    end_sec=round(chunk_durations[0], 3),
+                    code="LOW_CHUNK_SIMILARITY",
+                    message=f"分块 0 开头识别与原稿相似度偏低（{sim0:.2f}）。",
+                )
+            )
+    else:
+        sims.append(0.0)
+
+    script_cuts = [0]
+    elapsed_dur = chunk_durations[0]
+    for k in range(1, n_chunks):
+        expected_pos = int(round(script_len * (elapsed_dur / total_dur)))
+        head_norm = head_norms[k]
+        # 搜索窗口随剩余篇幅动态放宽，保证语速快慢波动也能精准命中
+        radius = max(350, int(script_len * 0.14))
+        cut = _find_chunk_head_cut(
+            script_norm=script_norm,
+            next_asr_head=head_norm,
+            est_pos=expected_pos,
+            min_pos=script_cuts[-1],
+            max_pos=script_len,
+            window_before=radius,
+            window_after=radius,
+        )
+        script_cuts.append(max(script_cuts[-1], min(script_len, cut)))
+
+        probe = head_norm[:60]
+        local_slice = script_norm[cut : min(script_len, cut + max(len(probe) + 20, 80))]
+        sim_k = _best_head_similarity(local_slice, probe) if probe else 0.0
+        sims.append(sim_k)
+        if sim_k < low_chunk_similarity_warn:
+            warnings.append(
+                AlignmentWarning(
+                    chunk_index=k,
+                    start_sec=round(elapsed_dur, 3),
+                    end_sec=round(elapsed_dur + chunk_durations[k], 3),
+                    code="LOW_CHUNK_SIMILARITY",
+                    message=f"分块 {k} 开头识别与原稿相似度偏低（{sim_k:.2f}），可能存在删改或切点偏移。",
+                )
+            )
+        elapsed_dur += chunk_durations[k]
+    script_cuts.append(script_len)
+
+    mean_sim = sum(sims) / len(sims)
+    if mean_sim < min_global_similarity:
+        raise ScriptAudioMismatchError(
+            f"音频与原稿严重不匹配（分块开头平均相似度={mean_sim:.2f} < 阈值 {min_global_similarity:.2f}）。",
+            details={"mean_similarity": round(mean_sim, 4), "chunk_similarities": [round(s, 4) for s in sims]},
+        )
+
+    # 映射规范化字符切点到最近的 DisplayToken 边界
+    token_cuts = [0]
+    for k in range(1, n_chunks):
+        target_sc = script_cuts[k]
+        best_tok = token_cuts[-1]
+        best_dist = abs(token_norm_starts[best_tok] - target_sc) if best_tok < n_tokens else 0
+        for ti in range(token_cuts[-1], n_tokens + 1):
+            cur_sc = token_norm_starts[ti] if ti < n_tokens else script_len
+            d = abs(cur_sc - target_sc)
+            if d <= best_dist:
+                best_dist = d
+                best_tok = ti
+            elif cur_sc > target_sc:
+                break
+        token_cuts.append(best_tok)
+    token_cuts.append(n_tokens)
+
+    matches: list[ScriptChunkMatch] = []
+    time_cursor = 0.0
+    for k in range(n_chunks):
+        ts, te = token_cuts[k], token_cuts[k + 1]
+        sub_len = sum(len(script_norm_parts[i]) for i in range(ts, te))
+        dur = max(0.1, chunk_durations[k])
+        cps = sub_len / dur
+        if cps > 12.0 or (sub_len > 0 and cps < 0.5):
+            warnings.append(
+                AlignmentWarning(
+                    chunk_index=k,
+                    start_sec=round(time_cursor, 3),
+                    end_sec=round(time_cursor + dur, 3),
+                    code="ABNORMAL_CHUNK_CPS",
+                    message=f"分块 {k} 平均语速异常（{cps:.2f} 字/秒），请核查原稿与音频是否匹配。",
+                )
+            )
+        sub_spoken = tmap.spoken_text[tmap.tokens[ts].spoken_start : tmap.tokens[te - 1].spoken_end] if ts < te else ""
+        matches.append(
+            ScriptChunkMatch(chunk_index=k, token_start=ts, token_end=te, spoken_text=sub_spoken, similarity=sims[k])
+        )
+        time_cursor += chunk_durations[k]
+
+    return MatchReport(matches=matches, mean_similarity=mean_sim, warnings=warnings)
+
+
+def _best_head_similarity(script_slice: str, head_probe: str) -> float:
+    if not script_slice or not head_probe:
+        return 0.0
+    cmp_len = min(len(script_slice), max(len(head_probe) + 6, int(len(head_probe) * 1.15)))
+    return SequenceMatcher(None, script_slice[:cmp_len], head_probe, autojunk=False).ratio()
+
+
+def _refine_cut_at_seam(
+    script_norm: str,
+    prev_asr_tail: str,
+    next_asr_head: str,
+    est_pos: int,
+    min_pos: int,
+    max_pos: int,
+    window_radius: int = 160,
+) -> int:
+    """在粗锚点 est_pos 附近用局部精确序列匹配钉死 chunk[k] 开头的文字切点（仅信任 next_asr_head）。"""
+    return _find_chunk_head_cut(
+        script_norm=script_norm,
+        next_asr_head=next_asr_head,
+        est_pos=est_pos,
+        min_pos=min_pos,
+        max_pos=max_pos,
+        window_before=window_radius,
+        window_after=window_radius,
+    )
+
+
 def match_script_to_chunks(
     tmap: NormalizedTextMap,
     chunk_asr_texts: list[str],
@@ -200,7 +417,7 @@ def match_script_to_chunks(
     if len(anchors) < max(3, n_chunks):
         anchors = _unique_ngram_anchors(script_norm, asr_full_norm, n=3)
 
-    # 4. 计算每道边界的规范化字符切点 -> 映射为严格单调的 token 切点
+    # 4. 计算每道边界的规范化字符切点 -> 局部接缝精确对齐 -> 严格单调 token 切点
     script_cuts = [0]
     for k in range(1, n_chunks):
         est_pos = _map_asr_pos_to_script_pos(
@@ -209,8 +426,17 @@ def match_script_to_chunks(
             len(asr_full_norm),
             anchors,
         )
-        est_pos = max(script_cuts[-1], min(len(script_norm), est_pos))
-        script_cuts.append(est_pos)
+        # 优先在 prev_asr 尾部与 next_asr 头部的精确接缝处钉死切点，消除稀疏锚点线性插值漂移
+        refined_pos = _refine_cut_at_seam(
+            script_norm=script_norm,
+            prev_asr_tail=asr_norms[k - 1][-45:],
+            next_asr_head=asr_norms[k][:45],
+            est_pos=est_pos,
+            min_pos=script_cuts[-1],
+            max_pos=len(script_norm),
+            window_radius=200,
+        )
+        script_cuts.append(max(script_cuts[-1], min(len(script_norm), refined_pos)))
     script_cuts.append(len(script_norm))
 
     # 映射规范化字符切点到最近的 DisplayToken 边界

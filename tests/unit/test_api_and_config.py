@@ -145,6 +145,12 @@ cleanup:
         assert dl.status_code == 200
         assert "00:00:00,000 --> 00:00:02,000" in dl.text
 
+        # 任务目录必须保存 input{ext} / input_script.txt / request.json 方便排查
+        task_dir = cfg.subtitle_work_dir / task_id
+        assert (task_dir / "input.wav").is_file()
+        assert (task_dir / "input_script.txt").read_text(encoding="utf-8") == "测试字幕"
+        assert (task_dir / "request.json").is_file()
+
         # 已完成任务调用 cancel 返回已结束
         c = client.post(f"/cancel/{task_id}", headers=headers)
         assert c.status_code == 200
@@ -278,3 +284,88 @@ cleanup:
         assert rt["waited_for_cancel"] is True
         assert rt["reason"] == "cancel_timeout"
         release.set()
+
+
+def test_upload_then_align_reuses_same_task_id(tmp_path: Path):
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text(
+        """
+server:
+  tasks_dir: "tasks"
+api:
+  token: "upload-token"
+cleanup:
+  enabled: false
+""",
+        encoding="utf-8",
+    )
+    cfg = load_settings(cfg_file)
+    app = create_app(settings=cfg, pipeline=_FakePipeline(cfg))
+    headers = {"Authorization": "Bearer upload-token"}
+
+    with TestClient(app) as client:
+        # 非法 task_id 防路径遍历
+        bad = client.post(
+            "/v1/upload",
+            headers=headers,
+            data={"task_id": "../evil"},
+            files={"audio": ("demo.wav", b"RIFF0000WAVE", "audio/wav")},
+        )
+        assert bad.status_code == 400
+
+        # 不存在的 task_id 提交 align 报错 404
+        missing = client.post(
+            "/v1/align",
+            headers=headers,
+            data={"task_id": "nonexistent123", "mode": "align"},
+        )
+        assert missing.status_code == 404
+
+        # 第一步：预上传音频（自动生成 task_id）
+        up1 = client.post(
+            "/v1/upload",
+            headers=headers,
+            files={"audio": ("demo.wav", b"RIFF0000WAVE", "audio/wav")},
+        )
+        assert up1.status_code == 200
+        tid = up1.json()["data"]["task_id"]
+        assert up1.json()["data"]["has_audio"] is True
+        assert up1.json()["data"]["has_script"] is False
+
+        # 第二步：携带同一 task_id 补传原稿
+        up2 = client.post(
+            "/v1/upload",
+            headers=headers,
+            data={"task_id": tid},
+            files={"script": ("article.md", "测试预上传原稿".encode("utf-8"), "text/plain")},
+        )
+        assert up2.status_code == 200
+        assert up2.json()["data"]["task_id"] == tid
+        assert up2.json()["data"]["has_script"] is True
+
+        # 此时尚未入队执行
+        assert client.get(f"/status/{tid}", headers=headers).status_code == 404
+
+        # 第三步：仅传 task_id + mode 触发执行，复用同一个 tasks/<tid>/ 目录
+        sub = client.post(
+            "/v1/align",
+            headers=headers,
+            data={"task_id": tid, "mode": "align"},
+        )
+        assert sub.status_code == 200
+        assert sub.json()["data"]["task_id"] == tid
+
+        st = None
+        for _ in range(30):
+            r = client.get(f"/status/{tid}", headers=headers)
+            assert r.status_code == 200
+            st = r.json()
+            if st["status"] == "completed":
+                break
+            time.sleep(0.05)
+        assert st is not None and st["status"] == "completed"
+
+        # 所有输入/元数据/产物全部在同一个 tasks/<tid>/ 下
+        task_dir = cfg.subtitle_work_dir / tid
+        for name in ("input.wav", "input_script.txt", "upload_meta.json", "request.json", "output.srt", "words.json", "summary.json"):
+            assert (task_dir / name).is_file(), f"Missing {name} in {task_dir}"

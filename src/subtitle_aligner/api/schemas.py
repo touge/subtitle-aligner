@@ -30,6 +30,13 @@ class AlignSubmitResponse(BaseModel):
     mode: str
 
 
+class UploadResponse(BaseModel):
+    status: str = "success"
+    code: int = 0
+    message: str = "上传完成"
+    data: dict[str, Any]
+
+
 class AlignStatusResponse(BaseModel):
     task_id: str
     mode: str

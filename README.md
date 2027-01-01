@@ -139,7 +139,8 @@ Swagger 文档：`http://127.0.0.1:7014/docs`
 | :--- | :---: | :--- |
 | `GET /health` | 免鉴权 | 健康检查、队列水位与显存状态 |
 | `POST /free` | Bearer | 卸载全部模型释放显存（若活跃任务正在取消中，最多等待 10s 等其退出后再卸载） |
-| `POST /v1/align` | Bearer | 提交 `align` / `realign_srt` / `transcribe` 任务（支持上传或同机绝对路径） |
+| `POST /v1/upload` | Bearer | 预上传 `audio` / `script` / `srt`（返回 `task_id`，直接落盘 `tasks/<task_id>/`，零排队、零显存） |
+| `POST /v1/align` | Bearer | 提交 `align` / `realign_srt` / `transcribe` 任务（推荐传 `task_id` 原地复用预上传文件，也兼容直传） |
 | `GET /v1/align/{task_id}` | Bearer | 查询简洁状态 |
 | `GET /v1/align/{task_id}/result` | Bearer | 获取完整 `srt_content`、`summary` 与相对下载链接 |
 | `GET /status/{task_id}` | Bearer | 轮询任务进度（`pending`/`processing`/`completed`/`failed` + `0~100` 进度） |
@@ -169,6 +170,6 @@ Swagger 文档：`http://127.0.0.1:7014/docs`
 ## 28.95 分钟真实长音频实测基线（RTX 4090）
 
 - 文本字符保真：`7148 / 7148`（100% 零错字零漏字），直接对齐覆盖率 `100.0%`
-- VAD 切块：`9` 块，`forced_cut_count = 0`，粗识别平均相似度 `0.9072`
-- 耗时：`168.8 s`（`Qwen3-ASR-0.6B` eager `transformers` 逐块粗扫为主耗时）
-- 显存：双模型常驻稳态 `3.19 GB`，推理峰值 `max_allocated = 9.05 GB` / `reserved = 19.89 GB`（空闲 `POST /free` 或 300s TTL 后归零）
+- VAD 切块：`9` 块，`forced_cut_count = 0`，块首锚点平均相似度 `0.9285`，全片 `0` 条异常告警
+- 耗时：`54.6 s`（CLI 实测）/ `63.8 s`（HTTP 实测，仅扫每块首个开口后 20 秒锚点，较全块粗扫提速 3.2×）
+- 显存：双模型常驻稳态 `3.19 GB`，推理峰值 `max_allocated = 8.91 GB` / `reserved = 16.34 GB`（空闲 `POST /free` 或 300s TTL 后归零）

@@ -42,7 +42,8 @@ chunking:
   min_sec: 120
   max_sec: 260
   min_silence_ms: 300
-  overlap_pad_sec: 1.0
+  # VAD 已在静音缝内落刀；设为 0.0 避免重叠语音被粗 ASR 重复识别导致边界切分漂移
+  overlap_pad_sec: 0.0
   min_global_similarity: 0.50
   low_chunk_similarity_warn: 0.70
 

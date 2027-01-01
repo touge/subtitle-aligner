@@ -26,7 +26,7 @@ from subtitle_aligner.core.subtitle_segmenter import (
 from subtitle_aligner.core.text_normalizer import NormalizedTextMap, build_normalized_text_map
 from subtitle_aligner.exceptions import InputValidationError
 from subtitle_aligner.models.registry import ModelRegistry
-from subtitle_aligner.schemas import AlignRequest, AlignResult, AlignSummary
+from subtitle_aligner.schemas import AlignmentWarning, AlignRequest, AlignResult, AlignSummary
 
 ProgressCallback = Callable[[float, str], None]
 
@@ -225,6 +225,22 @@ class SubtitlePipeline:
                 min_cue_duration_ms=request.min_cue_duration_ms,
             )
         srt_content = render_srt(cues)
+
+        # 自动巡检极端异常语速条目（防止分块接缝错位或局部坍缩静默混过）
+        for cue in cues:
+            dur_sec = max(0.001, (cue.end_ms - cue.start_ms) / 1000.0)
+            n_chars = len(cue.text.replace(" ", ""))
+            cue_cps = n_chars / dur_sec
+            if (n_chars >= 4 and cue_cps > 12.0) or (n_chars >= 3 and cue_cps < 0.8):
+                warnings.append(
+                    AlignmentWarning(
+                        chunk_index=-1,
+                        start_sec=round(cue.start_ms / 1000.0, 3),
+                        end_sec=round(cue.end_ms / 1000.0, 3),
+                        code="ABNORMAL_LOCAL_ALIGNMENT",
+                        message=f"字幕 #{cue.index} 局部语速异常（{cue_cps:.1f} 字/秒，{n_chars} 字 / {dur_sec:.2f}s）：{cue.text}",
+                    )
+                )
 
         elapsed = time.perf_counter() - t0
         interpolated_count = sum(1 for w in words if w.interpolated)

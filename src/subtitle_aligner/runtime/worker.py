@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import shutil
 import threading
 import time
+import traceback
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -214,6 +216,19 @@ class SingleGpuQueueWorker:
         self._thread.join(timeout=3.0)
         self.pipeline.registry.unload_all_models()
 
+    @staticmethod
+    def _write_error_file(work_dir: Path, err_obj: dict[str, Any], tb: str | None = None) -> None:
+        try:
+            payload = dict(err_obj)
+            if tb:
+                payload["traceback"] = tb
+            (work_dir / "error.json").write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
     def _run_loop(self) -> None:
         while True:
             with self._cond:
@@ -256,30 +271,36 @@ class SingleGpuQueueWorker:
                     job.finished_at = time.time()
                     job.updated_at = job.finished_at
             except TaskCancelledError as exc:
+                err_obj = {"code": exc.code, "message": exc.message, "details": exc.details}
+                self._write_error_file(job.work_dir, err_obj)
                 with self._lock:
                     job.status = "cancelled"
                     job.queue_status = "failed"
                     job.stage = "cancelled"
                     job.message = exc.message
-                    job.error = {"code": exc.code, "message": exc.message, "details": exc.details}
+                    job.error = err_obj
                     job.finished_at = time.time()
                     job.updated_at = job.finished_at
             except SubtitleAlignerError as exc:
+                err_obj = {"code": exc.code, "message": exc.message, "details": exc.details}
+                self._write_error_file(job.work_dir, err_obj, tb=traceback.format_exc())
                 with self._lock:
                     job.status = "failed"
                     job.queue_status = "failed"
                     job.stage = "failed"
                     job.message = exc.message
-                    job.error = {"code": exc.code, "message": exc.message, "details": exc.details}
+                    job.error = err_obj
                     job.finished_at = time.time()
                     job.updated_at = job.finished_at
             except Exception as exc:
+                err_obj = {"code": "INTERNAL_ERROR", "message": str(exc)}
+                self._write_error_file(job.work_dir, err_obj, tb=traceback.format_exc())
                 with self._lock:
                     job.status = "failed"
                     job.queue_status = "failed"
                     job.stage = "failed"
                     job.message = str(exc)
-                    job.error = {"code": "INTERNAL_ERROR", "message": str(exc)}
+                    job.error = err_obj
                     job.finished_at = time.time()
                     job.updated_at = job.finished_at
             finally:

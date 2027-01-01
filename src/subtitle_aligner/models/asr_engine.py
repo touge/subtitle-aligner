@@ -29,10 +29,12 @@ class AsrEngine:
         *,
         device: str = "cuda:0",
         dtype: str = "bfloat16",
+        max_new_tokens: int = 2048,
     ) -> None:
         self.model_id = model_id
         self.device = device
         self.dtype_name = dtype
+        self.max_new_tokens = max_new_tokens
 
         try:
             import torch
@@ -46,6 +48,7 @@ class AsrEngine:
             resolved,
             dtype=_resolve_torch_dtype(dtype),
             device_map=device,
+            max_new_tokens=max_new_tokens,
         )
 
     def transcribe(
