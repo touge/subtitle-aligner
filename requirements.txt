@@ -1,0 +1,41 @@
+# ============================================================================
+# subtitle-aligner 依赖清单（实测基线：Windows + RTX 4090 + Python 3.11）
+#
+# 注意：PyTorch CUDA 轮子需先从 cu128 源单独安装，再执行本文件：
+#   1) 推荐国内镜像（上海交大）：
+#      uv pip install --python .\python3.11\python.exe --no-deps torch==2.11.0+cu128 torchaudio==2.11.0+cu128 --index-url https://mirror.sjtu.edu.cn/pytorch-wheels/cu128/
+#   2) 或官方源：
+#      uv pip install --python .\python3.11\python.exe torch==2.11.0+cu128 torchaudio==2.11.0+cu128 --index-url https://download.pytorch.org/whl/cu128
+#   3) 安装本文件 + 当前项目 editable 包：
+#      uv pip install --python .\python3.11\python.exe -r requirements.txt --index-url https://mirrors.aliyun.com/pypi/simple/
+#      uv pip install --python .\python3.11\python.exe -e . --no-deps --no-build-isolation
+# ============================================================================
+
+# === 核心配置与算法依赖（纯 CPU 可跑单测） ===
+pydantic>=2.7.0             # 实测：2.14.4
+PyYAML>=6.0.1               # 实测：6.0.5
+numpy>=1.26.0               # 实测：2.4.6
+soundfile>=0.12.1           # 实测：0.14.0
+jieba>=0.42.1               # 实测：0.42.1（依赖 setuptools<82 提供的 pkg_resources）
+setuptools<82               # 实测：81.0.0（兼容 jieba）
+
+# === HTTP API 服务 ===
+fastapi>=0.115.0            # 实测：0.170.9
+uvicorn[standard]>=0.30.0   # 实测：0.58.0
+python-multipart>=0.0.12    # 实测：0.0.37
+
+# === 推理与音频处理（配合 torch==2.11.0+cu128 / torchaudio==2.11.0+cu128） ===
+qwen-asr==0.0.6             # 实测锁定 transformers==4.57.6、accelerate==1.12.0、huggingface-hub==0.36.2
+silero-vad>=5.1             # 实测：6.3（纯 CPU 静音缝检测）
+librosa>=0.10.2             # 实测：0.11.0（依赖 scipy==1.17.1）
+cn2an>=0.5.22               # 实测：0.5.24（中文数字口语 TN）
+opencc-python-reimplemented>=0.1.7  # 实测：0.1.7（繁简归一）
+
+# === 模型下载与测试 ===
+modelscope>=1.18.0          # 实测：1.40.3（国内下载推荐）
+huggingface-hub>=0.26,<1.0  # 实测：0.36.2（与 transformers 4.57.6 匹配）
+pytest>=8.2.0               # 实测：9.2.0
+
+# === PyTorch CUDA 参考（请勿直接取消注释，走上方 cu128 专用源安装） ===
+# torch==2.11.0+cu128
+# torchaudio==2.11.0+cu128

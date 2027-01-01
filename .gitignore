@@ -1,0 +1,36 @@
+# Python / venv / local conda env
+.venv/
+python3.11/
+python3.12/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Environment
+.env
+
+# Local model weights
+models/*
+!models/.gitkeep
+
+# Runtime outputs & local test samples
+tasks/
+data/
+out/
+tests/20270101/
+*.srt
+*.wav
+*.mp3
+*.m4a
+*.flac
+!tests/fixtures/*
+
+# Logs & OS/IDE junk
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

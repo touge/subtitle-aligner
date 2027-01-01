@@ -1,0 +1,63 @@
+server:
+  host: "0.0.0.0"
+  port: 7014
+  tasks_dir: "tasks"
+  max_concurrent_jobs: 1
+
+api:
+  # Bearer Token 鉴权（环境变量 SUBTITLE_API_TOKEN 优先级更高）
+  # 留空 "" 可关闭鉴权（仅限本机/内网调试）；公网部署请务必保留强随机令牌
+  token: "pfWbIdPjNdThq4z-LqTmkmjTw3Gc8PT0mxWmcp1fdco"
+
+cleanup:
+  enabled: true
+  retention_hours: 24        # 任务产物保留时长（小时）
+  interval_minutes: 30       # 运行中定时清理间隔（分钟）
+  clean_on_startup: true     # HTTP 服务启动时立即检查清理一次
+
+paths:
+  models_dir: "models"
+  ffmpeg_bin: "ffmpeg"
+
+audio:
+  target_sample_rate: 16000
+
+models:
+  # local_dir 默认相对于 paths.models_dir（若填绝对路径则直接使用）
+  aligner:
+    local_dir: "qwen3-forced-aligner-0.6b"
+    device: "cuda:0"
+    dtype: "bfloat16"
+    language: "Chinese"
+  asr:
+    local_dir: "qwen3-asr-0.6b"
+    device: "cuda:0"
+    dtype: "bfloat16"
+  low_vram_mode: false
+  idle_ttl_seconds: 300      # 空闲自动卸载模型释放显存秒数（0 表示常驻不自动卸载）
+
+chunking:
+  short_audio_direct_limit_sec: 270
+  target_sec: 210
+  min_sec: 120
+  max_sec: 260
+  min_silence_ms: 300
+  overlap_pad_sec: 1.0
+  min_global_similarity: 0.50
+  low_chunk_similarity_warn: 0.70
+
+subtitle:
+  max_chars_per_line: 20
+  min_chars_per_line: 4
+  pause_split_threshold_sec: 0.35
+  strip_all_punct: true      # 最终字幕去除全部标点（句中停顿标点转空格，保留 Orch-OR / 3.14 等）
+  strip_trailing_punct: true
+  strip_markdown: true
+  strip_bracketed_notes: false
+  min_cue_duration_ms: 80
+  # 空闲区间无碰撞缓冲（仅作用于 SRT 条目，绝不篡改 words.json 物理时间戳）
+  pad_start_ms: 80
+  pad_end_ms: 120
+  min_gap_ms: 40
+  # 字幕驱动视频时间轴：首条强制顶 00:00:00,000，末条强制顶音频总时长
+  snap_edges: true
